@@ -1,26 +1,32 @@
 # Skill: apple-journal-sync
 
-Incremental sync of Apple Journal HTML exports to Obsidian Markdown.
+Sync Apple Journal HTML exports to Obsidian-compatible Markdown.
 
-## Trigger
+## When to use
 
-User says: "同步 Apple Journal" or "sync apple journal"
+User says something like "sync journal", "sync apple journal", or "convert journal entries".
 
 ## Steps
 
-1. Run the sync script from the vault root:
+1. Run from the vault root:
 
 ```bash
-python3 .claude/scripts/apple-journal-sync.py --vault .
+python3 .claude/scripts/apple-journal-to-markdown.py
 ```
 
-2. Report the output to the user (new files created, skipped, conversion stats).
+Or with explicit paths:
 
-3. If there are failures, show the filenames and suggest checking that the Resources/ directory contains those files.
+```bash
+python3 .claude/scripts/apple-journal-to-markdown.py \
+  --export-dir raw/journal/AppleJournalEntries \
+  --output-dir raw/journal
+```
 
-## Notes
+2. Report back: new files created, skipped count, any conversion failures.
 
-- The script is incremental — it skips `.md` files that already exist in `raw/journal/`
-- All HEIC images (regardless of disguised extension) are converted to real JPEG using macOS `sips`
-- Uppercase extensions (`.JPG`, `.MP4`) are automatically normalized to lowercase
-- Run from the vault root or pass `--vault /path/to/vault`
+## What the script does
+
+- Converts each `.html` entry in `Entries/` to a `.md` file in `--output-dir`
+- Detects and converts HEIC-disguised images (Apple Journal exports all photos as HEIC regardless of extension)
+- Normalizes uppercase file extensions for Obsidian compatibility
+- Skips entries that already have a corresponding `.md` (incremental)

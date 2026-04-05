@@ -2,16 +2,25 @@
 """
 Apple Journal → Markdown sync script.
 
-Converts HTML exports from Apple Journal (Entries/) to .md files in raw/journal/.
+Converts Apple Journal HTML exports to Obsidian-compatible .md files.
+
 - Incremental: skips entries that already have a corresponding .md file
-- HEIC → JPG conversion via macOS sips (same directory, same name, .jpg extension)
-- Image/video wikilinks point to original Resources/ location
-- Runs `obsidian reload` at the end to reindex new files
+- Detects real image format via sips (Apple Journal exports HEIC disguised
+  as .jpg / .jpeg / .png — all are converted to real JPEG in-place)
+- Normalizes uppercase extensions (.JPG → .jpg, .MP4 → .mp4) required by
+  Obsidian on macOS case-insensitive filesystems
+- Images use standard Markdown syntax; videos use Obsidian wikilinks
+- Appends an Obsidian wikilink back to the original HTML in frontmatter
 
 Usage:
-    python3 apple-journal-sync.py [--vault /path/to/vault]
+    python3 apple-journal-to-markdown.py \\
+        --export-dir /path/to/AppleJournalEntries \\
+        --output-dir /path/to/output/journal
 
-Defaults assume script is run from the vault root.
+    # From vault root (default layout):
+    python3 apple-journal-to-markdown.py
+
+Requirements: macOS with sips (built-in since OS X 10.3)
 """
 
 import argparse
@@ -21,15 +30,10 @@ import subprocess
 import sys
 from html.parser import HTMLParser
 
-
-# ── Paths ──────────────────────────────────────────────────────────────────────
-
-def resolve_paths(vault_root):
-    return {
-        "entries":   os.path.join(vault_root, "raw/journal/AppleJournalEntries/Entries"),
-        "resources": os.path.join(vault_root, "raw/journal/AppleJournalEntries/Resources"),
-        "output":    os.path.join(vault_root, "raw/journal"),
-    }
+# Default paths relative to cwd (matches a common Obsidian vault layout where
+# the Apple Journal export is placed at raw/journal/AppleJournalEntries/)
+DEFAULT_EXPORT_DIR = "raw/journal/AppleJournalEntries"
+DEFAULT_OUTPUT_DIR = "raw/journal"
 
 
 # ── HTML parser ────────────────────────────────────────────────────────────────
@@ -135,18 +139,13 @@ def derive_md_name(html_fname, html_title, date):
     return sanitize_filename(f"{date} {title}") + ".md"
 
 
-def convert_heic(heic_path, jpg_path):
-    """Convert a HEIC file to JPEG using macOS sips. Returns True on success."""
+def convert_heic(src_path, dst_path):
+    """Convert any sips-readable image to JPEG. Returns True on success."""
     result = subprocess.run(
-        ["sips", "-s", "format", "jpeg", heic_path, "--out", jpg_path],
+        ["sips", "-s", "format", "jpeg", src_path, "--out", dst_path],
         capture_output=True,
     )
-    return result.returncode == 0 and os.path.exists(jpg_path)
-
-
-def heic_to_jpg_name(fname):
-    """'UUID.HEIC' or 'UUID.heic' → 'UUID.jpg'"""
-    return re.sub(r"\.heic$", ".jpg", fname, flags=re.IGNORECASE)
+    return result.returncode == 0 and os.path.exists(dst_path)
 
 
 def normalize_ext(fname):
@@ -157,22 +156,20 @@ def normalize_ext(fname):
 
 def rename_uppercase_extensions(resources_dir):
     """
-    Rename files with uppercase extensions to lowercase (.JPG→.jpg, .MP4→.mp4 etc.)
-    On macOS (case-insensitive FS) we use a two-step rename via a temp name to
-    avoid the OS treating src and dst as the same file.
+    Rename files with uppercase extensions to lowercase (.JPG→.jpg, .MP4→.mp4, etc.)
+
+    On macOS (case-insensitive filesystem) a direct rename is a no-op when only
+    the case differs, so we go through a temp name.
     Returns count of files renamed.
     """
     renamed = 0
-    # Use exact listing to get actual on-disk names
     for fname in os.listdir(resources_dir):
         base, ext = os.path.splitext(fname)
         if not ext or ext == ext.lower():
             continue
-        new_name = base + ext.lower()
         src = os.path.join(resources_dir, fname)
-        dst = os.path.join(resources_dir, new_name)
-        # Two-step via temp name (required on case-insensitive macOS)
         tmp = src + ".__tmp__"
+        dst = os.path.join(resources_dir, base + ext.lower())
         os.rename(src, tmp)
         os.rename(tmp, dst)
         renamed += 1
@@ -181,9 +178,10 @@ def rename_uppercase_extensions(resources_dir):
 
 def convert_all_fake_images(resources_dir):
     """
-    Scan ALL image files in resources_dir. Any file whose real format is
-    not JPEG (typically HEIC disguised as .jpg/.jpeg/.png) gets converted
-    to real JPEG in-place via a temp file.
+    Scan all image files in resources_dir. Files whose actual format is not
+    JPEG (Apple Journal exports HEIC disguised as .jpg / .jpeg / .png) are
+    converted to real JPEG in-place via a temp file.
+
     Returns (converted, failed) counts.
     """
     IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
@@ -194,25 +192,21 @@ def convert_all_fake_images(resources_dir):
         if ext.lower() not in IMAGE_SUFFIXES:
             continue
         fpath = os.path.join(resources_dir, fname)
-        r = subprocess.run(
-            ["sips", "-g", "format", fpath],
-            capture_output=True, text=True,
+        r = subprocess.run(["sips", "-g", "format", fpath], capture_output=True, text=True)
+        fmt = next(
+            (line.split("format:")[-1].strip() for line in r.stdout.splitlines() if "format:" in line),
+            ""
         )
-        fmt = ""
-        for line in r.stdout.splitlines():
-            if "format:" in line:
-                fmt = line.split("format:")[-1].strip()
         if fmt == "jpeg":
             continue
 
-        # Convert to real JPEG, target is always .jpg
-        base = os.path.splitext(fname)[0]
+        base     = os.path.splitext(fname)[0]
         jpg_name = base + ".jpg"
         jpg_path = os.path.join(resources_dir, jpg_name)
         tmp_path = jpg_path + ".__converting__.jpg"
+
         if convert_heic(fpath, tmp_path):
             os.replace(tmp_path, jpg_path)
-            # Remove the original if it has a different name (e.g. .png, .jpeg)
             if fname != jpg_name and os.path.exists(fpath):
                 os.remove(fpath)
             converted += 1
@@ -225,41 +219,48 @@ def convert_all_fake_images(resources_dir):
 
 # ── Core sync ──────────────────────────────────────────────────────────────────
 
-def sync(vault_root):
-    paths = resolve_paths(vault_root)
+def sync(export_dir, output_dir):
+    entries_dir   = os.path.join(export_dir, "Entries")
+    resources_dir = os.path.join(export_dir, "Resources")
 
-    for key, p in paths.items():
+    for label, p in [("Entries", entries_dir), ("Resources", resources_dir), ("output", output_dir)]:
         if not os.path.isdir(p):
-            sys.exit(f"Directory not found: {p}")
+            sys.exit(f"Directory not found ({label}): {p}")
 
-    # Normalize all uppercase extensions in Resources (.JPG→.jpg, .MP4→.mp4, etc.)
-    renamed = rename_uppercase_extensions(paths["resources"])
+    # Relative path from output_dir to resources_dir (used in Markdown links)
+    rel_resources = os.path.relpath(resources_dir, output_dir)
+
+    # Normalize uppercase extensions (.JPG → .jpg, etc.)
+    renamed = rename_uppercase_extensions(resources_dir)
     if renamed:
-        print(f"  扩展名大写→小写: {renamed} 个文件")
+        print(f"  Extensions lowercased : {renamed} file(s)")
 
-    # Convert ALL fake images (HEIC disguised as .jpg/.jpeg/.png) to real JPEG
-    cvt, cvt_fail = convert_all_fake_images(paths["resources"])
+    # Convert all disguised HEIC images to real JPEG
+    cvt, cvt_fail = convert_all_fake_images(resources_dir)
     if cvt or cvt_fail:
-        print(f"  格式修正: {cvt} 个成功", end="")
+        msg = f"  Format conversion     : {cvt} converted"
         if cvt_fail:
-            print(f"，{cvt_fail} 个失败", end="")
-        print()
+            msg += f", {cvt_fail} failed"
+        print(msg)
 
-    html_files   = sorted(f for f in os.listdir(paths["entries"]) if f.endswith(".html"))
-    existing_mds = set(os.listdir(paths["output"]))
+    html_files   = sorted(f for f in os.listdir(entries_dir) if f.endswith(".html"))
+    existing_mds = set(os.listdir(output_dir))
 
     stats = {
-        "total":      len(html_files),
-        "new":        [],
-        "skipped":    0,
-        "heic_ok":    0,
-        "heic_fail":  [],
+        "total":     len(html_files),
+        "new":       [],
+        "skipped":   0,
+        "heic_ok":   0,
+        "heic_fail": [],
     }
+
+    IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"}
+    VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".webm"}
 
     for html_fname in html_files:
 
         # ── Parse ──────────────────────────────────────────────────────────────
-        html_path = os.path.join(paths["entries"], html_fname)
+        html_path = os.path.join(entries_dir, html_fname)
         with open(html_path, encoding="utf-8") as f:
             raw = f.read()
 
@@ -278,44 +279,37 @@ def sync(vault_root):
             stats["skipped"] += 1
             continue
 
-        # ── Convert non-JPEG images to real JPEG ──────────────────────────────
-        # Apple Journal exports HEIC files with ALL kinds of extensions
-        # (.heic, .jpg, .jpeg, .png). We use sips to check actual format
-        # and convert anything that isn't real JPEG.
+        # ── Ensure images are real JPEG ────────────────────────────────────────
+        # Apple Journal uses HEIC for all photos regardless of file extension.
+        # convert_all_fake_images() above handles the bulk; this loop catches
+        # any that were added between runs or missed the first pass.
         for img in parser.images:
-            n = normalize_ext(img)
-            fpath = os.path.join(paths["resources"], n)
+            n     = normalize_ext(img)
+            fpath = os.path.join(resources_dir, n)
             if not os.path.exists(fpath):
-                fpath = os.path.join(paths["resources"], img)
+                fpath = os.path.join(resources_dir, img)
             if not os.path.exists(fpath):
-                # May have already been converted by convert_all_fake_images()
+                # Already converted by convert_all_fake_images() earlier
                 jpg_fname = re.sub(r"\.[^.]+$", ".jpg", normalize_ext(img))
-                jpg_path  = os.path.join(paths["resources"], jpg_fname)
-                if os.path.exists(jpg_path):
+                if os.path.exists(os.path.join(resources_dir, jpg_fname)):
                     stats["heic_ok"] += 1
                 else:
                     stats["heic_fail"].append(img)
                 continue
 
-            # Check actual format with sips
-            r = subprocess.run(
-                ["sips", "-g", "format", fpath],
-                capture_output=True, text=True,
+            r = subprocess.run(["sips", "-g", "format", fpath], capture_output=True, text=True)
+            fmt = next(
+                (line.split("format:")[-1].strip() for line in r.stdout.splitlines() if "format:" in line),
+                ""
             )
-            fmt = ""
-            for line in r.stdout.splitlines():
-                if "format:" in line:
-                    fmt = line.split("format:")[-1].strip()
             if fmt == "jpeg":
-                continue  # already a real JPEG
+                continue
 
-            # Target .jpg name
             jpg_fname = re.sub(r"\.[^.]+$", ".jpg", n)
-            jpg_path  = os.path.join(paths["resources"], jpg_fname)
+            jpg_path  = os.path.join(resources_dir, jpg_fname)
 
-            # If source == target (e.g. a .jpg that is actually HEIC),
-            # convert via a temp file then replace in-place.
             if os.path.abspath(fpath) == os.path.abspath(jpg_path):
+                # Source and target are the same file — convert via temp
                 tmp_path = jpg_path + ".__converting__.jpg"
                 if convert_heic(fpath, tmp_path):
                     os.replace(tmp_path, jpg_path)
@@ -326,11 +320,7 @@ def sync(vault_root):
                     stats["heic_fail"].append(img)
             else:
                 if os.path.exists(jpg_path):
-                    # Target already exists; check if it's real JPEG
-                    r2 = subprocess.run(
-                        ["sips", "-g", "format", jpg_path],
-                        capture_output=True, text=True,
-                    )
+                    r2 = subprocess.run(["sips", "-g", "format", jpg_path], capture_output=True, text=True)
                     if "jpeg" in r2.stdout:
                         stats["heic_ok"] += 1
                         continue
@@ -343,12 +333,6 @@ def sync(vault_root):
         media_lines = []
         seen = set()
 
-        # Relative path from raw/journal/ to Resources/
-        rel_prefix = "AppleJournalEntries/Resources"
-
-        IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"}
-        VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".webm"}
-
         def add_media(fname):
             if fname in seen:
                 return
@@ -356,16 +340,13 @@ def sync(vault_root):
             n = normalize_ext(fname)
             _, ext = os.path.splitext(n)
             if ext in IMAGE_EXTS:
-                # Use .jpg version if a converted file exists
                 jpg = re.sub(r"\.[^.]+$", ".jpg", n)
-                if jpg != n and os.path.exists(os.path.join(paths["resources"], jpg)):
-                    media_lines.append(f"![{jpg}]({rel_prefix}/{jpg})")
-                elif os.path.exists(os.path.join(paths["resources"], n)):
-                    media_lines.append(f"![{n}]({rel_prefix}/{n})")
+                if jpg != n and os.path.exists(os.path.join(resources_dir, jpg)):
+                    media_lines.append(f"![{jpg}]({rel_resources}/{jpg})")
+                elif os.path.exists(os.path.join(resources_dir, n)):
+                    media_lines.append(f"![{n}]({rel_resources}/{n})")
                 else:
-                    media_lines.append(f"![{n}]({rel_prefix}/{n})<!-- 文件不存在 -->")
-            elif ext in VIDEO_EXTS:
-                media_lines.append(f"![[{n}]]")
+                    media_lines.append(f"![{n}]({rel_resources}/{n})<!-- file not found -->")
             else:
                 media_lines.append(f"![[{n}]]")
 
@@ -375,6 +356,8 @@ def sync(vault_root):
             add_media(vid)
 
         # ── Frontmatter ────────────────────────────────────────────────────────
+        # Source wikilink: relative path from output_dir to the HTML file
+        rel_html = os.path.relpath(html_path, output_dir)
         location_line = f"location: {parser.locations[0]}" if parser.locations else "location:"
         frontmatter = (
             f"---\n"
@@ -384,7 +367,7 @@ def sync(vault_root):
             f"  - apple-journal\n"
             f"{location_line}\n"
             f"source:\n"
-            f'  - "[[raw/journal/AppleJournalEntries/Entries/{html_fname}]]"\n'
+            f'  - "[[{rel_html}]]"\n'
             f"created: {date}\n"
             f"---"
         )
@@ -398,7 +381,7 @@ def sync(vault_root):
 
         md_content = "\n\n".join(parts) + "\n"
 
-        out_path = os.path.join(paths["output"], md_name)
+        out_path = os.path.join(output_dir, md_name)
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(md_content)
 
@@ -411,17 +394,17 @@ def sync(vault_root):
 # ── Report ─────────────────────────────────────────────────────────────────────
 
 def print_report(stats):
-    print("\nApple Journal 同步完成")
-    print(f"  扫描 HTML   : {stats['total']} 篇")
-    print(f"  新增 MD     : {len(stats['new'])} 篇")
+    print("\nApple Journal sync complete")
+    print(f"  HTML entries scanned  : {stats['total']}")
+    print(f"  New Markdown files    : {len(stats['new'])}")
     for name in stats["new"]:
-        print(f"    ✓ {name}")
-    print(f"  跳过（已有）: {stats['skipped']} 篇")
-    print(f"  HEIC 转换   : {stats['heic_ok']} 张成功", end="")
+        print(f"    + {name}")
+    print(f"  Skipped (exist)       : {stats['skipped']}")
+    print(f"  Images converted      : {stats['heic_ok']}", end="")
     if stats["heic_fail"]:
-        print(f"，{len(stats['heic_fail'])} 张失败")
+        print(f"  ({len(stats['heic_fail'])} failed)")
         for f in stats["heic_fail"]:
-            print(f"    ✗ {f}")
+            print(f"    - {f}")
     else:
         print()
 
@@ -429,21 +412,35 @@ def print_report(stats):
 # ── Entry point ────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="Sync Apple Journal HTML exports to Markdown.")
-    parser.add_argument(
-        "--vault",
-        default=os.getcwd(),
-        help="Vault root directory (default: current working directory)",
+    p = argparse.ArgumentParser(
+        description="Convert Apple Journal HTML exports to Obsidian-compatible Markdown."
     )
-    args = parser.parse_args()
+    p.add_argument(
+        "--export-dir",
+        default=os.path.join(os.getcwd(), DEFAULT_EXPORT_DIR),
+        metavar="DIR",
+        help=(
+            "Path to the AppleJournalEntries/ folder produced by the Journal export "
+            f"(default: <cwd>/{DEFAULT_EXPORT_DIR})"
+        ),
+    )
+    p.add_argument(
+        "--output-dir",
+        default=os.path.join(os.getcwd(), DEFAULT_OUTPUT_DIR),
+        metavar="DIR",
+        help=(
+            "Directory where .md files will be written "
+            f"(default: <cwd>/{DEFAULT_OUTPUT_DIR})"
+        ),
+    )
+    args = p.parse_args()
 
-    stats = sync(os.path.abspath(args.vault))
+    stats = sync(os.path.abspath(args.export_dir), os.path.abspath(args.output_dir))
     print_report(stats)
 
     if stats["new"]:
-        print("\n  Reloading Obsidian to index new files...")
+        print("\nReloading Obsidian to index new files...")
         subprocess.run(["obsidian", "reload"], capture_output=True)
-        print("  Done.")
 
 
 if __name__ == "__main__":

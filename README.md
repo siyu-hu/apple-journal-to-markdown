@@ -1,38 +1,56 @@
 # apple-journal-to-markdown
 
-Incremental sync script that converts Apple Journal HTML exports into Obsidian-compatible Markdown files.
+A **Claude Code skill** (and standalone script) that converts Apple Journal HTML exports to Obsidian-compatible Markdown. Handles the HEIC-disguised-as-JPEG problem that Apple Journal silently creates.
+
+## The problem this solves
+
+Apple Journal exports all photos as HEIC regardless of file extension — files named `.jpg`, `.jpeg`, or `.png` are actually HEIC internally. Obsidian cannot display them. This script detects the real format via `sips` and converts everything to genuine JPEG.
 
 ## Features
 
-- **Incremental**: skips entries that already have a corresponding `.md` file
-- **HEIC detection**: uses `sips -g format` to detect the *actual* image format regardless of file extension — Apple Journal exports HEIC files disguised as `.jpg`, `.jpeg`, `.png`, etc.
-- **HEIC → JPEG conversion**: converts all non-JPEG images to real JPEG in-place via a temp file, then cleans up the originals
-- **Uppercase extension normalization**: renames `.JPG`, `.MP4`, `.MOV`, etc. to lowercase (required for Obsidian on macOS)
-- **Standard Markdown image links**: uses `![name](relative/path)` syntax for images; wikilinks `![[name]]` for videos
-- **Frontmatter**: date, tags, location (from Journal's overlay), and source link
-- **Obsidian reload** at the end to reindex new files
+- **Incremental** — skips entries that already have a `.md` file
+- **Format detection** — uses `sips -g format` to identify actual image format, not file extension
+- **HEIC → JPEG** — converts all non-JPEG images in-place; cleans up originals
+- **Uppercase extension fix** — renames `.JPG`, `.MP4`, `.MOV` etc. to lowercase (Obsidian on macOS requires this)
+- **Standard Markdown image links** — `![name](relative/path)` for images; `![[name]]` for videos
+- **Frontmatter** — date, tags, location, and a wikilink back to the original HTML
 
 ## Requirements
 
-- macOS (uses `sips` for image format detection and conversion)
+- macOS (uses `sips`, which ships with every Mac)
 - Python 3.9+
-- Obsidian vault with Apple Journal exports placed at:
-  ```
-  raw/journal/AppleJournalEntries/Entries/   ← HTML files
-  raw/journal/AppleJournalEntries/Resources/ ← images and videos
-  ```
+
+## Setup
+
+Export your journal from the Journal app:
+
+> Journal → ··· (top right) → Export All Entries
+
+This creates an `AppleJournalEntries/` folder containing `Entries/` (HTML files) and `Resources/` (media).
+
+Place it anywhere — for example, inside your Obsidian vault:
+
+```
+vault/
+└── raw/journal/
+    └── AppleJournalEntries/
+        ├── Entries/
+        └── Resources/
+```
 
 ## Usage
 
 ```bash
-# From vault root
+# Default layout (run from vault root, export at raw/journal/AppleJournalEntries/)
 python3 apple-journal-to-markdown.py
 
-# Or specify vault path
-python3 apple-journal-to-markdown.py --vault /path/to/vault
+# Custom paths
+python3 apple-journal-to-markdown.py \
+  --export-dir /path/to/AppleJournalEntries \
+  --output-dir /path/to/output/markdown
 ```
 
-Output `.md` files are written to `raw/journal/`.
+Output `.md` files are written to `--output-dir` (default: `raw/journal/`).
 
 ## Output format
 
@@ -44,7 +62,7 @@ tags:
   - apple-journal
 location: Nicolson Street, Edinburgh
 source:
-  - "[[raw/journal/AppleJournalEntries/Entries/2025-07-04_Title.html]]"
+  - "[[AppleJournalEntries/Entries/2025-07-04_Title.html]]"
 created: 2025-07-04
 ---
 
@@ -53,6 +71,15 @@ created: 2025-07-04
 Journal text here...
 ```
 
-## As a Claude Code skill
+## Use as a Claude Code skill
 
-Copy `SKILL.md` into your vault's `.claude/skills/apple-journal-sync/SKILL.md` and the script to `.claude/scripts/apple-journal-sync.py`. Then tell Claude: "同步 Apple Journal" (or add the shortcut to your `CLAUDE.md`).
+1. Copy `apple-journal-to-markdown.py` to `.claude/scripts/` in your vault
+2. Copy `SKILL.md` to `.claude/skills/apple-journal-sync/SKILL.md`
+3. Add to your `CLAUDE.md`:
+   ```
+   When I say "sync journal", read .claude/skills/apple-journal-sync/SKILL.md and run it.
+   ```
+
+## License
+
+MIT
