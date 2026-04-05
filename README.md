@@ -4,6 +4,8 @@ A **Claude Code skill** (and standalone script) that converts Apple Journal HTML
 
 ![](apple_journal_to_md.png)
 
+> **macOS only** — requires `sips`, which is built into macOS and not available on other platforms.
+
 ## The problem this solves
 
 Apple Journal exports all photos as HEIC regardless of file extension — files named `.jpg`, `.jpeg`, or `.png` are actually HEIC internally. Obsidian cannot display them. This script detects the real format via `sips` and converts everything to genuine JPEG.
