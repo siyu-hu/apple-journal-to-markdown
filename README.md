@@ -2,6 +2,8 @@
 
 A **Claude Code skill** (and standalone script) that converts Apple Journal HTML exports to Obsidian-compatible Markdown. Handles the HEIC-disguised-as-JPEG problem that Apple Journal silently creates.
 
+![](apple_journal_to_md.png)
+
 ## The problem this solves
 
 Apple Journal exports all photos as HEIC regardless of file extension — files named `.jpg`, `.jpeg`, or `.png` are actually HEIC internally. Obsidian cannot display them. This script detects the real format via `sips` and converts everything to genuine JPEG.
@@ -20,15 +22,15 @@ Apple Journal exports all photos as HEIC regardless of file extension — files 
 - macOS (uses `sips`, which ships with every Mac)
 - Python 3.9+
 
-## Setup
+## Export `AppleJournalEntries/` from your iPhone 
 
-Export your journal from the Journal app:
+Open Journal app:
 
 > Journal → ··· (top right) → Export All Entries
 
 This creates an `AppleJournalEntries/` folder containing `Entries/` (HTML files) and `Resources/` (media).
 
-Place it anywhere — for example, inside your Obsidian vault:
+Place it anywhere — for example, inside your **Obsidian** vault:
 
 ```
 vault/
@@ -38,7 +40,18 @@ vault/
         └── Resources/
 ```
 
-## Usage
+
+## Usage 1:  as a Claude Code skill 
+
+1. Copy `apple-journal-to-markdown.py` to **`.claude/scripts/`** in your vault
+2. Copy `SKILL.md` to **`.claude/skills/apple-journal-sync/SKILL.md`**
+3. Add to one sentence your **`CLAUDE.md`**:
+   ```
+   **When I say "sync journal", read .claude/skills/apple-journal-sync/SKILL.md and run it.**
+   ```
+
+
+## Usage 2: as a standalone script
 
 ```bash
 # Default layout (run from vault root, export at raw/journal/AppleJournalEntries/)
@@ -70,15 +83,6 @@ created: 2025-07-04
 
 Journal text here...
 ```
-
-## Use as a Claude Code skill
-
-1. Copy `apple-journal-to-markdown.py` to `.claude/scripts/` in your vault
-2. Copy `SKILL.md` to `.claude/skills/apple-journal-sync/SKILL.md`
-3. Add to your `CLAUDE.md`:
-   ```
-   When I say "sync journal", read .claude/skills/apple-journal-sync/SKILL.md and run it.
-   ```
 
 ## License
 
